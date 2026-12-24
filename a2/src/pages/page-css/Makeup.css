@@ -1,0 +1,7 @@
+.titles ,.title{
+    text-align: center;
+    margin-bottom: 20px;
+}
+.scroll-poster::-webkit-scrollbar {
+    display: none;
+}
