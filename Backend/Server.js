@@ -1,3 +1,4 @@
+require("dotenv").config();
 const cors = require("cors");
 const express = require("express");
 const mysql = require("mysql");
@@ -7,10 +8,11 @@ app.use(cors());
 app.use(express.json());
 
 const db = mysql.createConnection({
-  host: "localhost",
-  user: "root",
-  password: "",
-  database: "rosique",
+  host: process.env.DB_HOST || "localhost",
+  user: process.env.DB_USER || "root",
+  password: process.env.DB_PASSWORD || "",
+  database: process.env.DB_NAME || "rosique",
+  port: process.env.DB_PORT || 3306,
 });
 
 db.connect((err) => {
@@ -18,8 +20,27 @@ db.connect((err) => {
     console.error("MySQL connection failed:", err.message);
     return;
   }
-  console.log("Connected to MySQL database: rosique");
+  console.log("Connected to MySQL database:", process.env.DB_NAME || "rosique");
 });
+
+// Simple RBAC middleware (checks userId and verifies admin role from DB)
+function requireAdmin(req, res, next) {
+  const userId = req.headers["x-user-id"] || req.body?.userId;
+  if (!userId) {
+    return res.status(401).json({ error: "Authentication required." });
+  }
+
+  db.query("SELECT role FROM users WHERE id = ?", [userId], (err, rows) => {
+    if (err) {
+      console.error("RBAC check error:", err.sqlMessage || err);
+      return res.status(500).json({ error: "Authorization check failed." });
+    }
+    if (rows.length === 0 || rows[0].role !== "admin") {
+      return res.status(403).json({ error: "Access denied. Admins only." });
+    }
+    next();
+  });
+}
 
 // GET /api/store-data
 app.get("/api/store-data", (req, res) => {
@@ -80,7 +101,7 @@ app.post("/api/register", (req, res) => {
     }
 
     db.query(
-      "INSERT INTO users (name, email, password) VALUES (?, ?, ?)",
+      "INSERT INTO users (name, email, password, role) VALUES (?, ?, ?, 'user')",
       [name, email, password],
       (insertErr, result) => {
         if (insertErr) {
@@ -88,7 +109,7 @@ app.post("/api/register", (req, res) => {
           return res.status(500).json({ error: insertErr.sqlMessage || "Registration failed." });
         }
         res.status(201).json({
-          user: { id: result.insertId, name, email },
+          user: { id: result.insertId, name, email, role: "user" },
         });
       }
     );
@@ -103,7 +124,7 @@ app.post("/api/login", (req, res) => {
   }
 
   db.query(
-    "SELECT id, name, email FROM users WHERE email = ? AND password = ?",
+    "SELECT id, name, email, role FROM users WHERE email = ? AND password = ?",
     [email, password],
     (err, rows) => {
       if (err) {
@@ -462,7 +483,31 @@ app.delete("/api/cart/:userId/:itemId", (req, res) => {
   });
 });
 
-const PORT = 5000;
+// --- ADMIN-ONLY ROUTES (RBAC) ---
+
+// GET /api/admin/orders (Admin only)
+app.get("/api/admin/orders", requireAdmin, (req, res) => {
+  db.query("SELECT * FROM orders ORDER BY id DESC", (err, rows) => {
+    if (err) {
+      console.error("Admin orders error:", err.sqlMessage || err);
+      return res.status(500).json({ error: "Failed to fetch orders." });
+    }
+    res.json(rows);
+  });
+});
+
+// DELETE /api/admin/products/:id (Admin only)
+app.delete("/api/admin/products/:id", requireAdmin, (req, res) => {
+  db.query("DELETE FROM products WHERE id = ?", [req.params.id], (err) => {
+    if (err) {
+      console.error("Admin delete product error:", err.sqlMessage || err);
+      return res.status(500).json({ error: "Failed to delete product." });
+    }
+    res.json({ message: "Product deleted successfully." });
+  });
+});
+
+const PORT = process.env.PORT || 5000;
 app.listen(PORT, () => {
   console.log(`Connected to the backend on port ${PORT}`);
 });
