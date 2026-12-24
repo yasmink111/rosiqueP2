@@ -11,6 +11,7 @@ const Register = () => {
     const [fullName, setFullName] = useState("");
     const [email, setEmail] = useState("");
     const [password, setPassword] = useState("");
+    const [phone, setPhone] = useState("");
     const [confirmPassword, setConfirmPassword] = useState("");
 
     async function handleRegister() {
@@ -86,6 +87,12 @@ const Register = () => {
                         placeholder="Confirm Password"
                         value={confirmPassword}
                         onChange={(e) => setConfirmPassword(e.target.value)}
+                    />
+                    <input
+                        type="text"
+                        placeholder="Phone (optional, e.g. +961XXXXXXXX)"
+                        value={phone}
+                        onChange={(e) => setPhone(e.target.value)}
                     />
 
                     <button onClick={handleRegister}>

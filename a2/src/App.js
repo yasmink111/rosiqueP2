@@ -14,6 +14,8 @@ import Contact from "./pages/Contact";
 import Wishlist from "./pages/Wishlist";
 import Checkout from "./pages/Checkout";
 import BrandPage from "./pages/BrandPage";
+import UserDashboard from "./pages/UserDashboard";
+import AdminDashboard from "./pages/AdminDashboard";
 
 function App() {
   return (
@@ -32,7 +34,8 @@ function App() {
       <Route path="/Wishlist" element={<Wishlist />} />
       <Route path="/checkout" element={<Checkout />} />
       <Route path="/brands/:brandName" element={<BrandPage />} />
-      <Route path="*" element={<Home />} />
+      <Route path="/dashboard" element={<UserDashboard />} />
+<Route path="/admin" element={<AdminDashboard />} />
     </Routes>
   );
 }

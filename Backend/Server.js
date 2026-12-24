@@ -2,6 +2,8 @@ require("dotenv").config();
 const cors = require("cors");
 const express = require("express");
 const mysql = require("mysql");
+const nodemailer = require("nodemailer");
+const twilio = require("twilio");
 
 const app = express();
 app.use(cors());
@@ -22,6 +24,59 @@ db.connect((err) => {
   }
   console.log("Connected to MySQL database:", process.env.DB_NAME || "rosique");
 });
+
+// --- EMAIL & SMS NOTIFICATION SETUP ---
+const mailTransporter =
+  process.env.EMAIL_USER && process.env.EMAIL_PASS
+    ? nodemailer.createTransport({
+        service: "gmail",
+        auth: {
+          user: process.env.EMAIL_USER,
+          pass: process.env.EMAIL_PASS,
+        },
+      })
+    : null;
+
+const smsClient =
+  process.env.TWILIO_ACCOUNT_SID && process.env.TWILIO_AUTH_TOKEN
+    ? twilio(process.env.TWILIO_ACCOUNT_SID, process.env.TWILIO_AUTH_TOKEN)
+    : null;
+
+async function sendOrderNotifications(userEmail, userPhone, orderId, total) {
+  // 1. Send Email
+  if (mailTransporter && userEmail) {
+    try {
+      await mailTransporter.sendMail({
+        from: `"Rosique" <${process.env.EMAIL_USER}>`,
+        to: userEmail,
+        subject: `Rosique Order Confirmation #${orderId}`,
+        html: `
+          <h2>Thank you for your order!</h2>
+          <p>Your order <strong>#${orderId}</strong> has been received.</p>
+          <p><strong>Total:</strong> $${Number(total).toFixed(2)}</p>
+          <p>We will notify you when it ships!</p>
+        `,
+      });
+      console.log(`Order confirmation email sent to ${userEmail}`);
+    } catch (err) {
+      console.error("Email send error:", err.message);
+    }
+  }
+
+  // 2. Send SMS
+  if (smsClient && userPhone && process.env.TWILIO_PHONE) {
+    try {
+      await smsClient.messages.create({
+        body: `Rosique: Your order #${orderId} ($${Number(total).toFixed(2)}) is confirmed!`,
+        from: process.env.TWILIO_PHONE,
+        to: userPhone,
+      });
+      console.log(`Order confirmation SMS sent to ${userPhone}`);
+    } catch (err) {
+      console.error("SMS send error:", err.message);
+    }
+  }
+}
 
 // Simple RBAC middleware (checks userId and verifies admin role from DB)
 function requireAdmin(req, res, next) {
@@ -86,7 +141,7 @@ app.get("/api/store-data", (req, res) => {
 
 // POST /api/register
 app.post("/api/register", (req, res) => {
-  const { name, email, password } = req.body || {};
+  const { name, email, password, phone } = req.body || {};
   if (!name || !email || !password) {
     return res.status(400).json({ error: "Please fill all fields." });
   }
@@ -101,15 +156,15 @@ app.post("/api/register", (req, res) => {
     }
 
     db.query(
-      "INSERT INTO users (name, email, password, role) VALUES (?, ?, ?, 'user')",
-      [name, email, password],
+      "INSERT INTO users (name, email, password, phone, role) VALUES (?, ?, ?, ?, 'user')",
+      [name, email, password, phone || null],
       (insertErr, result) => {
         if (insertErr) {
           console.error("Register insert error:", insertErr.sqlMessage || insertErr);
           return res.status(500).json({ error: insertErr.sqlMessage || "Registration failed." });
         }
         res.status(201).json({
-          user: { id: result.insertId, name, email, role: "user" },
+          user: { id: result.insertId, name, email, phone: phone || null, role: "user" },
         });
       }
     );
@@ -124,7 +179,7 @@ app.post("/api/login", (req, res) => {
   }
 
   db.query(
-    "SELECT id, name, email, role FROM users WHERE email = ? AND password = ?",
+    "SELECT id, name, email, phone, role FROM users WHERE email = ? AND password = ?",
     [email, password],
     (err, rows) => {
       if (err) {
@@ -161,7 +216,7 @@ app.post("/api/contact", (req, res) => {
 
 // POST /api/orders
 app.post("/api/orders", (req, res) => {
-  const { userId, total, items } = req.body || {};
+  const { userId, total, items, email, phone } = req.body || {};
   if (!items || !Array.isArray(items) || items.length === 0) {
     return res.status(400).json({ error: "Cart items are required." });
   }
@@ -193,6 +248,19 @@ app.post("/api/orders", (req, res) => {
           }
 
           if (userId) {
+            // Trigger Email & SMS notifications
+            db.query("SELECT email, phone FROM users WHERE id = ?", [userId], (uErr, uRows) => {
+              if (!uErr && uRows.length > 0) {
+                sendOrderNotifications(
+                  email || uRows[0].email,
+                  phone || uRows[0].phone,
+                  orderId,
+                  total || 0
+                );
+              }
+            });
+
+            // Clear user's cart
             db.query("DELETE FROM cart WHERE user_id = ?", [userId], (delErr) => {
               if (delErr) {
                 console.error("Failed to clear cart after order:", delErr.sqlMessage || delErr);
@@ -200,6 +268,7 @@ app.post("/api/orders", (req, res) => {
               return res.status(201).json({ orderId, message: "Order placed successfully!" });
             });
           } else {
+            sendOrderNotifications(email, phone, orderId, total || 0);
             return res.status(201).json({ orderId, message: "Order placed successfully!" });
           }
         }
@@ -483,7 +552,61 @@ app.delete("/api/cart/:userId/:itemId", (req, res) => {
   });
 });
 
+// --- USER DASHBOARD ROUTES ---
+
+// GET /api/orders/user/:userId
+app.get("/api/orders/user/:userId", (req, res) => {
+  db.query(
+    "SELECT * FROM orders WHERE user_id = ? ORDER BY id DESC",
+    [req.params.userId],
+    (err, rows) => {
+      if (err) {
+        console.error("User orders error:", err.sqlMessage || err);
+        return res.status(500).json({ error: "Failed to fetch orders." });
+      }
+      res.json(rows);
+    }
+  );
+});
+
+// PUT /api/users/:userId (Update name / phone)
+app.put("/api/users/:userId", (req, res) => {
+  const { name, phone } = req.body || {};
+  if (!name) return res.status(400).json({ error: "Name is required." });
+
+  db.query(
+    "UPDATE users SET name = ?, phone = ? WHERE id = ?",
+    [name, phone || null, req.params.userId],
+    (err) => {
+      if (err) {
+        console.error("Update user error:", err.sqlMessage || err);
+        return res.status(500).json({ error: "Failed to update profile." });
+      }
+      res.json({ message: "Profile updated.", name, phone: phone || null });
+    }
+  );
+});
+
 // --- ADMIN-ONLY ROUTES (RBAC) ---
+
+// GET /api/admin/stats (Admin dashboard summary)
+app.get("/api/admin/stats", requireAdmin, (req, res) => {
+  const sql = `
+    SELECT
+      (SELECT COUNT(*) FROM users) AS totalUsers,
+      (SELECT COUNT(*) FROM products) AS totalProducts,
+      (SELECT COUNT(*) FROM orders) AS totalOrders,
+      (SELECT COALESCE(SUM(total), 0) FROM orders) AS totalRevenue,
+      (SELECT COUNT(*) FROM contact_messages) AS totalMessages
+  `;
+  db.query(sql, (err, rows) => {
+    if (err) {
+      console.error("Admin stats error:", err.sqlMessage || err);
+      return res.status(500).json({ error: "Failed to fetch stats." });
+    }
+    res.json(rows[0]);
+  });
+});
 
 // GET /api/admin/orders (Admin only)
 app.get("/api/admin/orders", requireAdmin, (req, res) => {
@@ -491,6 +614,68 @@ app.get("/api/admin/orders", requireAdmin, (req, res) => {
     if (err) {
       console.error("Admin orders error:", err.sqlMessage || err);
       return res.status(500).json({ error: "Failed to fetch orders." });
+    }
+    res.json(rows);
+  });
+});
+
+// PUT /api/admin/orders/:id/status (Admin only)
+// PUT /api/admin/orders/:id/status (Admin only + sends email notification)
+app.put("/api/admin/orders/:id/status", requireAdmin, (req, res) => {
+  const { status } = req.body || {};
+  const allowed = ["Pending", "Shipped", "Delivered", "Cancelled"];
+  if (!allowed.includes(status)) {
+    return res.status(400).json({ error: "Invalid status." });
+  }
+
+  const orderId = req.params.id;
+
+  db.query("UPDATE orders SET status = ? WHERE id = ?", [status, orderId], (err) => {
+    if (err) {
+      console.error("Admin order status error:", err.sqlMessage || err);
+      return res.status(500).json({ error: "Failed to update status." });
+    }
+
+    // Look up the customer's email for this order and send a status update
+    if (mailTransporter) {
+      const sql = `
+        SELECT u.email, u.name
+        FROM orders o
+        JOIN users u ON o.user_id = u.id
+        WHERE o.id = ?
+      `;
+      db.query(sql, [orderId], async (uErr, rows) => {
+        if (!uErr && rows.length > 0 && rows[0].email) {
+          try {
+            await mailTransporter.sendMail({
+              from: `"Rosique" <${process.env.EMAIL_USER}>`,
+              to: rows[0].email,
+              subject: `Rosique Order #${orderId} Update: ${status}`,
+              html: `
+                <h2>Order Status Updated</h2>
+                <p>Hi ${rows[0].name || "there"},</p>
+                <p>Your order <strong>#${orderId}</strong> is now marked as <strong>${status}</strong>.</p>
+                <p>Thank you for shopping with Rosique!</p>
+              `,
+            });
+            console.log(`Status email (${status}) sent to ${rows[0].email}`);
+          } catch (mailErr) {
+            console.error("Status email send error:", mailErr.message);
+          }
+        }
+      });
+    }
+
+    res.json({ message: "Order status updated." });
+  });
+});
+
+// GET /api/admin/messages (Admin only)
+app.get("/api/admin/messages", requireAdmin, (req, res) => {
+  db.query("SELECT * FROM contact_messages ORDER BY id DESC", (err, rows) => {
+    if (err) {
+      console.error("Admin messages error:", err.sqlMessage || err);
+      return res.status(500).json({ error: "Failed to fetch messages." });
     }
     res.json(rows);
   });
@@ -505,6 +690,23 @@ app.delete("/api/admin/products/:id", requireAdmin, (req, res) => {
     }
     res.json({ message: "Product deleted successfully." });
   });
+});
+// GET /api/users/:userId (Always fetch fresh user + role from DB)
+app.get("/api/users/:userId", (req, res) => {
+  db.query(
+    "SELECT id, name, email, phone, role FROM users WHERE id = ?",
+    [req.params.userId],
+    (err, rows) => {
+      if (err) {
+        console.error("Fetch user error:", err.sqlMessage || err);
+        return res.status(500).json({ error: "Failed to fetch user." });
+      }
+      if (rows.length === 0) {
+        return res.status(404).json({ error: "User not found." });
+      }
+      res.json(rows[0]);
+    }
+  );
 });
 
 const PORT = process.env.PORT || 5000;

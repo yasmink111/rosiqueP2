@@ -83,6 +83,23 @@ const MyAccount = () => {
                             }
                         />
                     </div>
+                    {user && (
+                        <div onClick={() => navigate("/dashboard")}>
+                            <AccountBox
+                                text="My Dashboard"
+                                info="Edit phone & view order history"
+                            />
+                        </div>
+                    )}
+
+                    {user?.role === "admin" && (
+                        <div onClick={() => navigate("/admin")}>
+                            <AccountBox
+                                text="Admin Dashboard"
+                                info="Manage orders, stats & messages"
+                            />
+                        </div>
+                    )}
                 </div>
             </div>
 
